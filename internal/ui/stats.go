@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"hcstudy/internal/content"
+	"github.com/azr4e1/hcstudy/internal/content"
 )
 
 type stats struct {

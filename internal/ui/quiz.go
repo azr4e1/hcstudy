@@ -8,8 +8,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"hcstudy/internal/content"
-	"hcstudy/internal/store"
+	"github.com/azr4e1/hcstudy/internal/content"
+	"github.com/azr4e1/hcstudy/internal/store"
 )
 
 // quiz runs a session of questions with immediate feedback. Every answer is

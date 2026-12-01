@@ -7,9 +7,9 @@ import (
 	"os"
 	"time"
 
-	"hcstudy/internal/content"
-	"hcstudy/internal/store"
-	"hcstudy/internal/ui"
+	"github.com/azr4e1/hcstudy/internal/content"
+	"github.com/azr4e1/hcstudy/internal/store"
+	"github.com/azr4e1/hcstudy/internal/ui"
 )
 
 func main() {

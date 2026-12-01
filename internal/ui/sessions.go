@@ -4,7 +4,7 @@ import (
 	"math/rand"
 	"sort"
 
-	"hcstudy/internal/content"
+	"github.com/azr4e1/hcstudy/internal/content"
 )
 
 const sessionCap = 60 // keep sessions short; several short sessions beat one long one
