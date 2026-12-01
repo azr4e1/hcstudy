@@ -1,4 +1,4 @@
-module hcstudy
+module github.com/azr4e1/hcstudy
 
 go 1.27.4
 
