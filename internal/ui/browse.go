@@ -8,6 +8,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	"github.com/charmbracelet/bubbles/viewport"
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/lipgloss"
 
 	"github.com/azr4e1/hcstudy/internal/content"
 )
@@ -233,6 +234,12 @@ func (rl *ruleList) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch k.String() {
 	case "q", "esc", "h", "left":
 		return rl, pop
+	case "m":
+		if it, ok := rl.l.selected(); ok {
+			rl.c.toggleRead(it.data.(*content.Rule))
+			rl.refresh()
+		}
+		return rl, nil
 	case "p":
 		var ids []string
 		for _, r := range rl.rules {
@@ -261,7 +268,7 @@ func (rl *ruleList) View() string {
 		b.WriteString("No matches.\n\n")
 	}
 	b.WriteString(rl.l.view(w, max(3, rl.c.h-8)) + "\n\n")
-	b.WriteString(help("enter", "read", "p", "practise these rules", "q", "back"))
+	b.WriteString(help("enter", "read", "m", "mark read/unread", "p", "practise these rules", "q", "back"))
 	return b.String()
 }
 
@@ -272,8 +279,8 @@ type ruleView struct {
 	r        *content.Rule
 	vp       viewport.Model
 	siblings []*content.Rule
+	manual   bool // read state set by hand for this rule: don't auto-mark over it
 	idx      int
-	ready    bool
 }
 
 func newRuleView(c *ctx, r *content.Rule) *ruleView {
@@ -282,14 +289,43 @@ func newRuleView(c *ctx, r *content.Rule) *ruleView {
 	return v
 }
 
+// setRule shows a rule from the top. It does not mark it as read: that only
+// happens once the end of the rule has been on screen (see markIfSeen).
 func (v *ruleView) setRule(r *content.Rule) {
 	v.r = r
-	v.c.prog.ReadRules[r.ID] = true
+	v.manual = false
+	v.vp = viewport.Model{}
+	v.layout()
+}
+
+// layout (re)builds the viewport for the current size, keeping the scroll
+// position.
+func (v *ruleView) layout() {
 	w := v.c.contentWidth()
+	off := v.vp.YOffset
 	v.vp = viewport.New(w, max(3, v.c.h-9))
-	text := strings.ReplaceAll(r.Text, "\n", "\n\n")
+	text := strings.ReplaceAll(v.r.Text, "\n", "\n\n")
 	text = highlightModals(text)
 	v.vp.SetContent(wrap(text, w))
+	v.vp.SetYOffset(off)
+}
+
+// markIfSeen marks the rule as read when its last line is on screen.
+// A rule whose state the user has just set by hand with 'm' is left alone.
+func (v *ruleView) markIfSeen() {
+	if !v.manual && v.vp.AtBottom() {
+		v.c.prog.ReadRules[v.r.ID] = true
+	}
+}
+
+// toggleRead flips a rule between read and unread and saves the change.
+func (c *ctx) toggleRead(r *content.Rule) {
+	if c.prog.ReadRules[r.ID] {
+		delete(c.prog.ReadRules, r.ID)
+	} else {
+		c.prog.ReadRules[r.ID] = true
+	}
+	c.save()
 }
 
 // highlightModals makes the legally binding words stand out.
@@ -304,9 +340,18 @@ func (v *ruleView) Init() tea.Cmd { return nil }
 func (v *ruleView) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
-		v.setRule(v.r)
+		v.layout()
 		return v, nil
 	case tea.KeyMsg:
+		// Any key pressed while the end of the rule is on screen counts as
+		// having read it: that covers short rules that fit entirely (read
+		// once the user moves on) and long ones scrolled to the bottom.
+		if m.String() == "m" {
+			v.c.toggleRead(v.r)
+			v.manual = true
+			return v, nil
+		}
+		v.markIfSeen()
 		switch m.String() {
 		case "q", "esc", "h", "left":
 			return v, pop
@@ -331,7 +376,22 @@ func (v *ruleView) Update(msg tea.Msg) (screen, tea.Cmd) {
 	}
 	var cmd tea.Cmd
 	v.vp, cmd = v.vp.Update(msg)
+	if _, ok := msg.(tea.KeyMsg); ok {
+		v.markIfSeen() // this key may have scrolled to the end
+	}
 	return v, cmd
+}
+
+// chapterPos is the 1-based position of a rule within its chapter and the
+// number of rules in that chapter, however the rule was reached.
+func (c *ctx) chapterPos(r *content.Rule) (int, int) {
+	rules := c.bank.RulesIn(r.Chapter)
+	for i, x := range rules {
+		if x.ID == r.ID {
+			return i + 1, len(rules)
+		}
+	}
+	return 0, len(rules)
 }
 
 func (v *ruleView) View() string {
@@ -342,7 +402,17 @@ func (v *ruleView) View() string {
 		where += " › " + v.r.Section
 	}
 	b.WriteString(header(v.r.Heading(), "", w) + "\n")
-	b.WriteString(subtleStyle.Render(where) + "\n\n")
+	// chapter (and section) on the left, position within the chapter on the right
+	pos := ""
+	if i, n := v.c.chapterPos(v.r); n > 0 {
+		pos = fmt.Sprintf("%d/%d", i, n)
+	}
+	if v.c.prog.ReadRules[v.r.ID] {
+		pos = "✓ read  " + pos
+	}
+	left := subtleStyle.Render(truncateTo(where, max(1, w-lipgloss.Width(pos)-2)))
+	gap := max(1, w-lipgloss.Width(left)-lipgloss.Width(pos))
+	b.WriteString(left + strings.Repeat(" ", gap) + selStyle.Render(pos) + "\n\n")
 	b.WriteString(v.vp.View() + "\n\n")
 	keys := []string{"↑↓", "scroll"}
 	if v.siblings != nil {
@@ -351,7 +421,7 @@ func (v *ruleView) View() string {
 	if n := len(v.c.bank.ByRule[v.r.ID]); n > 0 {
 		keys = append(keys, "t", fmt.Sprintf("test me (%d q)", n))
 	}
-	keys = append(keys, "q", "back")
+	keys = append(keys, "m", "mark read/unread", "q", "back")
 	if v.vp.TotalLineCount() > v.vp.Height {
 		keys = append(keys, fmt.Sprintf("%d%%", int(v.vp.ScrollPercent()*100)), "")
 	}

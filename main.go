@@ -34,6 +34,9 @@ func main() {
 			fail(fmt.Errorf("--exam must look like 2027-01-31"))
 		} else {
 			prog.ExamDate = *exam
+			if d, ok := prog.DaysToExam(time.Now()); ok && d < 0 {
+				fmt.Fprintf(os.Stderr, "hcstudy: warning: exam date %s is in the past; it will not affect scheduling (use --exam none to clear it)\n", *exam)
+			}
 		}
 	}
 	if *newPerDay > 0 {

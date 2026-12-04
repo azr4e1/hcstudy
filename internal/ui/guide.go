@@ -89,8 +89,10 @@ func newGuide(c *ctx) *guide {
 
 func (g *guide) layout() {
 	w := g.c.contentWidth()
+	off := g.vp.YOffset
 	g.vp = viewport.New(w, max(5, g.c.h-6))
 	g.vp.SetContent(wrap(guideText, w))
+	g.vp.SetYOffset(off)
 }
 
 func (g *guide) Init() tea.Cmd { return nil }
@@ -99,6 +101,7 @@ func (g *guide) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		g.layout()
+		return g, nil
 	case tea.KeyMsg:
 		switch m.String() {
 		case "q", "esc":

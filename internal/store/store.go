@@ -37,6 +37,16 @@ type Card struct {
 // Mature cards have been remembered over a 3-week gap: you've likely got them.
 func (c *Card) Mature() bool { return c.Interval >= 21 }
 
+// Weak cards have been forgotten at least once and have not yet recovered.
+// A card counts as recovered after three successful reviews in a row that
+// have pushed its interval out to a week or more.
+func (c *Card) Weak() bool {
+	if c.Lapses == 0 {
+		return false
+	}
+	return !(c.Reps >= 3 && c.Interval >= 7)
+}
+
 type MockResult struct {
 	When    time.Time         `json:"when"`
 	Score   int               `json:"score"`
@@ -53,6 +63,7 @@ type Progress struct {
 	NewPerDay int              `json:"new_per_day"`
 	ExamDate  string           `json:"exam_date,omitempty"` // yyyy-mm-dd
 	Hide      map[string]bool  `json:"hidden,omitempty"`    // questions the user suspended
+	MockSeen  map[string]int   `json:"mock_seen,omitempty"` // question id -> mocks it has appeared in
 
 	path string
 }
@@ -89,6 +100,9 @@ func Load(path string) (*Progress, error) {
 	if p.Hide == nil {
 		p.Hide = map[string]bool{}
 	}
+	if p.MockSeen == nil {
+		p.MockSeen = map[string]int{}
+	}
 	if p.NewPerDay == 0 {
 		p.NewPerDay = 20
 	}
@@ -119,7 +133,17 @@ func startOfDay(t time.Time) time.Time {
 	return time.Date(y, m, d, 0, 0, 0, 0, t.Location())
 }
 
+// daysBetween is the number of calendar days from a to b in b's location.
+func daysBetween(a, b time.Time) int {
+	a = startOfDay(a.In(b.Location()))
+	return int(math.Round(startOfDay(b).Sub(a).Hours() / 24))
+}
+
 // Review records an answer and reschedules the card.
+//
+// A correct answer given before the card is due only earns the share of the
+// interval growth that the time actually waited justifies: nothing at all for
+// a repeat on the same day, otherwise growth scaled by elapsed/scheduled days.
 func (p *Progress) Review(id string, g Grade, now time.Time) *Card {
 	c := p.Cards[id]
 	if c == nil {
@@ -129,6 +153,9 @@ func (p *Progress) Review(id string, g Grade, now time.Time) *Card {
 	if c.Seen == 0 {
 		c.Intro = Day(now)
 	}
+	// state before this review, needed to judge early reviews
+	prevLast, prevDue, prevInterval := c.Last, c.Due, c.Interval
+	early := c.Reps > 0 && now.Before(prevDue)
 	c.Seen++
 	c.Last = now
 	p.Days[Day(now)]++
@@ -141,6 +168,14 @@ func (p *Progress) Review(id string, g Grade, now time.Time) *Card {
 		c.Ease = math.Max(1.3, c.Ease-0.2)
 		c.Due = now // stays due: it comes back in this session and today
 		return c
+	}
+	if early && daysBetween(prevLast, now) <= 0 {
+		// repeated on the day it was last reviewed: no evidence of longer
+		// retention, so the schedule stays exactly as it was
+		c.Correct++
+		return c
+	}
+	switch g {
 	case Hard:
 		c.Correct++
 		c.Ease = math.Max(1.3, c.Ease-0.15)
@@ -168,14 +203,23 @@ func (p *Progress) Review(id string, g Grade, now time.Time) *Card {
 			c.Interval = c.Interval * c.Ease * 1.3
 		}
 	}
+	if early {
+		frac := 0.0
+		if scheduled := daysBetween(prevLast, prevDue); scheduled > 0 {
+			frac = float64(daysBetween(prevLast, now)) / float64(scheduled)
+		}
+		frac = math.Min(1, math.Max(0, frac))
+		c.Interval = math.Max(prevInterval, prevInterval+(c.Interval-prevInterval)*frac)
+	}
 	c.Reps++
 	c.Interval = p.capForExam(c.Interval, now)
-	c.Due = startOfDay(now).Add(time.Duration(math.Round(c.Interval)) * 24 * time.Hour)
+	c.Due = startOfDay(now).AddDate(0, 0, int(math.Round(c.Interval)))
 	return c
 }
 
 // capForExam keeps every interval short enough that each card is seen at
 // least once more shortly before the exam, which is what matters for passing.
+// An exam date in the past is ignored.
 func (p *Progress) capForExam(interval float64, now time.Time) float64 {
 	if p.ExamDate == "" {
 		return interval
@@ -184,7 +228,10 @@ func (p *Progress) capForExam(interval float64, now time.Time) float64 {
 	if err != nil {
 		return interval
 	}
-	left := exam.Sub(startOfDay(now)).Hours() / 24
+	left := math.Round(exam.Sub(startOfDay(now)).Hours() / 24)
+	if left < 0 {
+		return interval // the exam date has passed: it no longer constrains anything
+	}
 	if left <= 1 {
 		return 1
 	}
@@ -244,6 +291,7 @@ func (p *Progress) Streak(now time.Time) int {
 	return n
 }
 
+// DaysToExam is the number of days until the exam; negative once it has passed.
 func (p *Progress) DaysToExam(now time.Time) (int, bool) {
 	if p.ExamDate == "" {
 		return 0, false

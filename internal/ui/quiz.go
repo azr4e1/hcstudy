@@ -45,17 +45,21 @@ func newQuiz(c *ctx, title string, ids []string) *quiz {
 func (z *quiz) Init() tea.Cmd { return nil }
 
 func (z *quiz) load() {
+	// skip questions removed from the bank since last run, and suspended ones
+	for z.pos < len(z.queue) {
+		id := z.queue[z.pos]
+		if z.c.bank.ByID[id] != nil && !z.c.prog.Hide[id] {
+			break
+		}
+		z.pos++
+	}
 	if z.pos >= len(z.queue) {
+		z.q = nil
 		z.finished = true
 		z.c.save()
 		return
 	}
 	z.q = z.c.bank.ByID[z.queue[z.pos]]
-	if z.q == nil { // question removed from the bank since last run
-		z.pos++
-		z.load()
-		return
-	}
 	z.order = rand.Perm(len(z.q.Options))
 	z.choice = -1
 	z.answered = false
@@ -101,6 +105,29 @@ func (z *quiz) next(g store.Grade) {
 	z.load()
 }
 
+// suspend hides the current question and drops it from the rest of the
+// session: after a wrong answer it has already been queued to come back.
+func (z *quiz) suspend() {
+	id := z.q.ID
+	z.c.prog.Hide[id] = true
+	z.queue = append(z.queue[:z.pos+1:z.pos+1], without(z.queue[z.pos+1:], id)...)
+	z.missed = without(z.missed, id)
+	z.pos++
+	z.c.save()
+	z.load()
+}
+
+// without returns a copy of ids with every occurrence of id removed.
+func without(ids []string, id string) []string {
+	out := make([]string, 0, len(ids))
+	for _, x := range ids {
+		if x != id {
+			out = append(out, x)
+		}
+	}
+	return out
+}
+
 func (z *quiz) Update(msg tea.Msg) (screen, tea.Cmd) {
 	k, ok := msg.(tea.KeyMsg)
 	if !ok {
@@ -128,9 +155,7 @@ func (z *quiz) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case "x":
 		if z.answered {
 			// suspend a question you consider broken or irrelevant
-			z.c.prog.Hide[z.q.ID] = true
-			z.pos++
-			z.load()
+			z.suspend()
 			return z, nil
 		}
 	}

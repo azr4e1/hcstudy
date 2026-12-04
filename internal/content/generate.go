@@ -2,6 +2,7 @@ package content
 
 import (
 	"fmt"
+	"hash/fnv"
 	"math"
 	"regexp"
 	"sort"
@@ -18,37 +19,43 @@ import (
 func Generate(rules []Rule) []Question {
 	numPool := collectNumbers(rules)
 	var out []Question
+	seen := map[string]bool{} // gapped text already used, across all rules
+	add := func(q Question, kind, topic string, r Rule) bool {
+		key := strings.ToLower(q.Q[strings.Index(q.Q, "\n")+1:])
+		if seen[key] {
+			return false
+		}
+		seen[key] = true
+		// The id is derived from the sentence, not its position, so it stays
+		// stable when the rule text or the generator changes around it.
+		h := fnv.New32a()
+		h.Write([]byte(key))
+		q.ID = fmt.Sprintf("g:%s:%s:%06x", kind, r.ID, h.Sum32()&0xffffff)
+		q.Topic = topic
+		out = append(out, q)
+		return true
+	}
 	for _, r := range rules {
-		sentences := sentencesOf(r.Text)
-		topic := chapterTopic[r.Chapter]
-		if topic == "" {
-			topic = "Rules of the road"
+		topic, ok := generatedTopic(r)
+		if !ok {
+			continue
 		}
 		mustN, shouldN, numN := 0, 0, 0
-		for _, s := range sentences {
+		numAnswers := map[string]bool{}
+		for _, s := range sentencesOf(r.Text) {
 			if mustN < 2 {
-				if q, ok := modalQuestion(r, s, true); ok {
-					q.ID = fmt.Sprintf("g:must:%s:%d", r.ID, mustN)
-					q.Topic = topic
-					out = append(out, q)
+				if q, ok := modalQuestion(r, s, true); ok && add(q, "must", topic, r) {
 					mustN++
-					continue
 				}
 			}
 			if shouldN < 1 {
-				if q, ok := modalQuestion(r, s, false); ok {
-					q.ID = fmt.Sprintf("g:should:%s:%d", r.ID, shouldN)
-					q.Topic = topic
-					out = append(out, q)
+				if q, ok := modalQuestion(r, s, false); ok && add(q, "should", topic, r) {
 					shouldN++
-					continue
 				}
 			}
 			if numN < 2 {
-				if q, ok := numberQuestion(r, s, numPool); ok {
-					q.ID = fmt.Sprintf("g:num:%s:%d", r.ID, numN)
-					q.Topic = topic
-					out = append(out, q)
+				if q, ok := numberQuestion(r, s, numPool); ok && !numAnswers[q.Options[0]] && add(q, "num", topic, r) {
+					numAnswers[q.Options[0]] = true
 					numN++
 				}
 			}
@@ -57,29 +64,81 @@ func Generate(rules []Rule) []Question {
 	return out
 }
 
+// Chapters written for other road users. Their rules stay readable in the
+// app, but drilling them word for word doesn't help with the car theory test.
+var notForDrivers = map[string]bool{
+	"Rules for pedestrians":                     true,
+	"Powered wheelchairs and mobility scooters": true,
+	"Rules about animals":                       true,
+	"Rules for cyclists":                        true,
+	"Rules for motorcyclists":                   true,
+}
+
+// annexTopic gives the DVSA topic for each annex worth generating from.
+// Annexes 1 (bicycles), 2 (motorcycle licences) and 4 (list of laws) are skipped.
+var annexTopic = map[string]string{
+	"A3": "Documents",
+	"A5": "Documents",
+	"A6": "Safety and your vehicle",
+	"A7": "Incidents, accidents and emergencies",
+	"A8": "Attitude",
+}
+
+// generatedTopic reports the topic for a rule's generated questions, or false
+// if no questions should be generated from it.
+func generatedTopic(r Rule) (string, bool) {
+	if strings.HasPrefix(r.ID, "A") {
+		t, ok := annexTopic[r.ID]
+		return t, ok
+	}
+	if notForDrivers[r.Chapter] {
+		return "", false
+	}
+	if t := chapterTopic[r.Chapter]; t != "" {
+		return t, true
+	}
+	return "Rules of the road", true
+}
+
 var (
 	reParenNum = regexp.MustCompile(`\s*\([^)]*\d[^)]*\)`)
 	reSpaces   = regexp.MustCompile(`\s+`)
 	reSentEnd  = regexp.MustCompile(`([.!?])\s+([A-Z])`)
 )
 
-// sentencesOf splits a rule into self-contained sentences. Bullet points are
-// joined to the stem that introduces them ("You MUST NOT" + "• use fog lights…").
+// sentencesOf splits a rule into self-contained sentences. In the rule text
+// each paragraph and each bullet is one line. A paragraph that ends without a
+// full stop ("You MUST NOT", "When taking any intermediate exit, …") is the
+// stem of the bullets below it and is joined to each of them; any other
+// paragraph ends the list, so a stem never leaks into a later list.
 func sentencesOf(text string) []string {
 	var out []string
-	lines := strings.Split(text, "\n")
 	stem := ""
-	for _, ln := range lines {
+	for _, ln := range strings.Split(text, "\n") {
 		ln = strings.TrimSpace(ln)
-		if ln == "" || strings.HasPrefix(ln, "Law") || strings.HasPrefix(ln, "Rule ") {
+		if ln == "" || strings.HasPrefix(ln, "Law") || strings.HasPrefix(ln, "†") {
 			continue
 		}
 		if strings.HasPrefix(ln, "•") || strings.HasPrefix(ln, "○") {
 			item := strings.TrimSpace(strings.TrimLeft(ln, "•○ "))
-			// only the first sentence of a bullet belongs to the stem
+			if strings.Contains(item, " – ") && strings.Contains(item, ": ") {
+				continue // table row
+			}
 			parts := splitSentences(item)
-			if len(parts) > 0 && stem != "" {
-				out = append(out, stem+" "+strings.TrimRight(parts[0], ".;")+".")
+			if len(parts) == 0 {
+				continue
+			}
+			// only the first sentence of a bullet belongs to the stem
+			first := strings.TrimRight(parts[0], ".;,") + "."
+			switch {
+			case strings.HasSuffix(first, " or.") || strings.HasSuffix(first, " and."):
+				// "…, or" runs on into the next bullet
+			case stem == "":
+				// a list without a usable stem: its items are fragments
+			case ownSubject(first, stem):
+				out = append(out, strings.ToUpper(first[:1])+first[1:])
+			default:
+				out = append(out, stem+" "+first)
 			}
 			continue
 		}
@@ -88,15 +147,36 @@ func sentencesOf(text string) []string {
 			continue
 		}
 		last := parts[len(parts)-1]
-		if !strings.HasSuffix(last, ".") && !strings.HasSuffix(last, ")") {
+		if strings.HasSuffix(last, ".") || strings.HasSuffix(last, ")") || strings.HasSuffix(last, "?") {
+			stem = ""
+		} else {
 			stem = strings.TrimRight(last, ":")
 			parts = parts[:len(parts)-1]
-		} else {
-			stem = ""
+			if !startsUpper(stem) || len(strings.Fields(stem)) < 2 {
+				stem = "" // a sub-heading ("Bleeding"), not the start of a sentence
+			}
 		}
-		out = append(out, parts...)
+		for _, p := range parts {
+			if startsUpper(p) {
+				out = append(out, p)
+			}
+		}
 	}
 	return out
+}
+
+// ownSubject reports whether a bullet already says who should do what
+// ("you should wait behind…") under a stem that says it too ("You should").
+func ownSubject(item, stem string) bool {
+	if !strings.HasPrefix(item, "you ") {
+		return false
+	}
+	st := strings.ToLower(stem)
+	return strings.HasSuffix(st, "should") || strings.HasSuffix(st, "must") || strings.HasSuffix(st, "must not")
+}
+
+func startsUpper(s string) bool {
+	return s != "" && s[0] >= 'A' && s[0] <= 'Z'
 }
 
 func splitSentences(s string) []string {
@@ -124,6 +204,10 @@ func modalQuestion(r Rule, s string, legal bool) (Question, bool) {
 	}
 	count := strings.Count(s, "MUST") + strings.Count(s, " should ")
 	if count != 1 {
+		return Question{}, false
+	}
+	// "the signal should have been cancelled" is an expectation, not advice
+	if strings.Contains(s, " should have ") || strings.Contains(s, "‘") {
 		return Question{}, false
 	}
 	var key string
@@ -217,8 +301,8 @@ func numberQuestion(r Rule, s string, pool map[string][]float64) (Question, bool
 	if len(s) < 35 || len(s) > 260 {
 		return Question{}, false
 	}
-	if strings.ContainsAny(s, "†") || strings.Contains(s, "Correct child") {
-		return Question{}, false // mangled table text
+	if strings.ContainsAny(s, "†") || !strings.HasSuffix(s, ".") {
+		return Question{}, false // footnote or fragment
 	}
 	loc := reNum.FindStringSubmatchIndex(s)
 	if loc == nil || (loc[0] > 0 && strings.ContainsAny(s[loc[0]-1:loc[0]], "–-")) {
@@ -261,7 +345,7 @@ func distractors(v float64, pool []float64) []float64 {
 	}
 	var cs []cand
 	for _, p := range pool {
-		if p == v || p <= 0 {
+		if p == v || p <= 0 || !sameGrain(v, p) {
 			continue
 		}
 		cs = append(cs, cand{p, math.Abs(math.Log(p / math.Max(v, 0.1)))})
@@ -273,7 +357,7 @@ func distractors(v float64, pool []float64) []float64 {
 		if len(out) == 3 {
 			break
 		}
-		if c.d > 1.5 { // too far off to be plausible
+		if c.d > 1.1 { // more than 3x away: too far off to be plausible
 			break
 		}
 		out = append(out, c.v)
@@ -295,8 +379,21 @@ func distractors(v float64, pool []float64) []float64 {
 	return out
 }
 
+// sameGrain keeps distractors as "round" as the answer: a whole number is not
+// offered against 5.8, nor 28 against a multiple of five.
+func sameGrain(v, p float64) bool {
+	whole := func(x float64) bool { return x == math.Trunc(x) }
+	if whole(v) != whole(p) {
+		return false
+	}
+	if whole(v) && v >= 10 && math.Mod(v, 5) == 0 {
+		return math.Mod(p, 5) == 0
+	}
+	return true
+}
+
 func formatNum(v float64, unit, like string) string {
-	n := strconv.FormatFloat(v, 'f', -1, 64)
+	n := strconv.FormatFloat(math.Round(v*100)/100, 'f', -1, 64)
 	switch unit {
 	case "metre", "metres":
 		unit = "metres"

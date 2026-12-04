@@ -10,6 +10,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 
 	"github.com/azr4e1/hcstudy/internal/content"
+	"github.com/azr4e1/hcstudy/internal/store"
 )
 
 type stats struct {
@@ -25,8 +26,10 @@ func newStats(c *ctx) *stats {
 
 func (s *stats) refresh() {
 	w := s.c.contentWidth()
+	off := s.vp.YOffset
 	s.vp = viewport.New(w, max(5, s.c.h-6))
 	s.vp.SetContent(s.render(w))
+	s.vp.SetYOffset(off)
 }
 
 func (s *stats) Init() tea.Cmd { return nil }
@@ -35,6 +38,7 @@ func (s *stats) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		s.refresh()
+		return s, nil
 	case tea.KeyMsg:
 		switch m.String() {
 		case "q", "esc", "enter":
@@ -79,7 +83,7 @@ func (s *stats) render(w int) string {
 			matureAll++
 		}
 	}
-	total := len(c.bank.Questions) - len(c.prog.Hide)
+	total := len(c.bank.Questions) - len(c.hiddenIDs()) // stale hidden ids don't count
 
 	b.WriteString(titleStyle.Render("Overview") + "\n")
 	b.WriteString(fmt.Sprintf("Study streak       %s\n", plural(c.prog.Streak(now), "day")))
@@ -87,10 +91,21 @@ func (s *stats) render(w int) string {
 	b.WriteString(fmt.Sprintf("Answers given      %d (%s correct)\n", answers, strings.TrimSpace(pct(correct, answers))))
 	b.WriteString(fmt.Sprintf("Rules read         %d / %d\n", len(c.prog.ReadRules), len(c.bank.Rules)))
 	if d, ok := c.prog.DaysToExam(now); ok {
-		b.WriteString(fmt.Sprintf("Exam               %s (%d days)\n", c.prog.ExamDate, d))
+		var when string
+		switch {
+		case d < 0:
+			when = fmt.Sprintf("%s ago; no longer limits review gaps. Set a new date with --exam", plural(-d, "day"))
+		case d == 0:
+			when = "today"
+		case d == 1:
+			when = "tomorrow"
+		default:
+			when = fmt.Sprintf("in %d days", d)
+		}
+		b.WriteString(wrap(fmt.Sprintf("Exam               %s (%s)", c.prog.ExamDate, when), w) + "\n")
 	}
 	b.WriteString("\n")
-	bw := min(30, w-40)
+	bw := max(4, min(30, w-40))
 	b.WriteString(fmt.Sprintf("Theory-test questions seen  %s %d/%d\n", bar(float64(seenCur)/float64(max(1, len(curated))), bw, cAccent), seenCur, len(curated)))
 	b.WriteString(fmt.Sprintf("Theory-test questions known %s %d/%d\n", bar(float64(matureCur)/float64(max(1, len(curated))), bw, cGood), matureCur, len(curated)))
 	b.WriteString(fmt.Sprintf("All questions seen          %s %d/%d\n", bar(float64(seenAll)/float64(max(1, total)), bw, cAccent), seenAll, total))
@@ -180,8 +195,21 @@ func (s *stats) render(w int) string {
 
 // readiness gives a plain-language verdict from mock scores and coverage.
 func (s *stats) readiness(seen, total int) string {
-	mocks := s.c.prog.Mocks
+	all := s.c.prog.Mocks
+	now := s.c.now()
+	// only recent mocks say anything about how ready you are today
+	var mocks []store.MockResult
+	for _, m := range all {
+		if now.Sub(m.When) <= mockRecentDays*24*time.Hour {
+			mocks = append(mocks, m)
+		}
+	}
 	cover := float64(seen) / float64(max(1, total))
+	if len(all) > 0 && len(mocks) == 0 {
+		old := all[len(all)-1]
+		return warnStyle.Render("No recent mock. ") + fmt.Sprintf("Your last mock test (%d/%d) was on %s, more than %d days ago, so it no longer counts. Take a fresh one to see where you are now.",
+			old.Score, old.Total, old.When.Format("2 Jan 2006"), mockRecentDays)
+	}
 	if len(mocks) == 0 {
 		if cover < 0.8 {
 			return fmt.Sprintf("Keep going with daily reviews. You've seen %.0f%% of the theory-test questions. Start mock tests at around 80%%.", cover*100)
@@ -192,18 +220,18 @@ func (s *stats) readiness(seen, total int) string {
 	sum, passes := 0, 0
 	for _, m := range last {
 		sum += m.Score
-		if m.Score >= 46 {
+		if m.Score >= mockReady {
 			passes++
 		}
 	}
 	avg := float64(sum) / float64(len(last))
 	switch {
 	case len(last) == 3 && passes == 3:
-		return goodStyle.Render("Ready to book. ") + fmt.Sprintf("Your last 3 mocks were all 46+/50 (average %.1f). Keep doing daily reviews until test day, and practise hazard perception clips too.", avg)
+		return goodStyle.Render("Ready to book. ") + fmt.Sprintf("Your last 3 mocks (all within %d days) were all %d+/%d (average %.1f). Keep doing daily reviews until test day, and practise hazard perception clips too.", mockRecentDays, mockReady, mockQuestions, avg)
 	case avg >= mockPass:
-		return warnStyle.Render("Nearly there. ") + fmt.Sprintf("Recent mock average %.1f/50. You're passing, but aim for 46+ three times in a row to have a safety margin on the day.", avg)
+		return warnStyle.Render("Nearly there. ") + fmt.Sprintf("Recent mock average %.1f/%d. You're passing, but aim for %d+ three times in a row (within %d days) to have a safety margin on the day.", avg, mockQuestions, mockReady, mockRecentDays)
 	default:
-		return badStyle.Render("Not ready yet. ") + fmt.Sprintf("Recent mock average %.1f/50 (pass mark 43). Focus on your red topics and Weak spots, then retest in a few days.", avg)
+		return badStyle.Render("Not ready yet. ") + fmt.Sprintf("Recent mock average %.1f/%d (pass mark %d). Focus on your red topics and Weak spots, then retest in a few days.", avg, mockQuestions, mockPass)
 	}
 }
 

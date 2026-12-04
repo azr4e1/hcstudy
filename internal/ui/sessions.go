@@ -118,11 +118,24 @@ func (c *ctx) score(id string) float64 {
 	return acc + card.Interval/60 - float64(card.Lapses)*0.1
 }
 
-// weakIDs are the questions you've got wrong most, weakest first.
+// hiddenIDs are the suspended questions that still exist in the bank, in bank
+// order. Hidden ids whose question has since been removed are ignored.
+func (c *ctx) hiddenIDs() []string {
+	var ids []string
+	for i := range c.bank.Questions {
+		if id := c.bank.Questions[i].ID; c.prog.Hide[id] {
+			ids = append(ids, id)
+		}
+	}
+	return ids
+}
+
+// weakIDs are the questions you've got wrong and not yet recovered (see
+// store.Card.Weak), weakest first.
 func (c *ctx) weakIDs(n int) []string {
 	var ids []string
 	for id, card := range c.prog.Cards {
-		if card.Lapses > 0 && c.valid(id) {
+		if card.Weak() && c.valid(id) {
 			ids = append(ids, id)
 		}
 	}

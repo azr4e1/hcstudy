@@ -19,6 +19,7 @@ const (
 	actSearch
 	actStats
 	actGuide
+	actSuspended
 	actQuit
 )
 
@@ -52,7 +53,8 @@ func newMenu(c *ctx) *menu {
 func (m *menu) refresh() {
 	due := len(m.c.dueIDs())
 	fresh := min(m.c.newAllowance(), len(m.c.newIDs(nil)))
-	weak := len(m.c.weakIDs(1000))
+	weak := len(m.c.weakIDs(len(m.c.prog.Cards)))
+	hidden := len(m.c.hiddenIDs())
 	sel := m.l.cursor
 	m.l.items = []item{
 		{title: "Daily review", right: fmt.Sprintf("%d due · %d new", due, fresh), data: actDaily},
@@ -63,6 +65,7 @@ func (m *menu) refresh() {
 		{title: "Search the Highway Code", right: "/", data: actSearch},
 		{title: "Progress & readiness", data: actStats},
 		{title: "How to study (method)", data: actGuide},
+		{title: "Suspended questions", right: fmt.Sprintf("%d questions", hidden), data: actSuspended},
 		{title: "Quit", data: actQuit},
 	}
 	m.l.cursor = sel
@@ -97,6 +100,8 @@ func (m *menu) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return m.do(actStats)
 	case "?":
 		return m.do(actGuide)
+	case "x":
+		return m.do(actSuspended)
 	case "enter", " ", "l", "right":
 		if it, ok := m.l.selected(); ok {
 			return m.do(it.data.(menuAction))
@@ -123,10 +128,25 @@ func (m *menu) do(a menuAction) (screen, tea.Cmd) {
 		return m, push(newStats(m.c))
 	case actGuide:
 		return m, push(newGuide(m.c))
+	case actSuspended:
+		return m, push(newSuspended(m.c))
 	case actQuit:
 		return m, pop
 	}
 	return m, nil
+}
+
+// examCountdown words the days left until the exam for the menu header.
+func examCountdown(days int) string {
+	switch {
+	case days < 0:
+		return "exam date passed"
+	case days == 0:
+		return "exam today"
+	case days == 1:
+		return "exam tomorrow"
+	}
+	return fmt.Sprintf("exam in %d days", days)
 }
 
 func (m *menu) View() string {
@@ -141,12 +161,12 @@ func (m *menu) View() string {
 		if right != "" {
 			right += " · "
 		}
-		right += fmt.Sprintf("exam in %d days", d)
+		right += examCountdown(d)
 	}
 	b.WriteString(header("Highway Code Study", right, w) + "\n")
 	b.WriteString(subtleStyle.Render("UK car theory test prep · spaced repetition + practice testing") + "\n\n")
 	b.WriteString(m.l.view(w, len(m.l.items)) + "\n\n")
 	b.WriteString(boxStyle.Width(w-2).Render(subtleStyle.Render("Tip: ")+m.tip) + "\n\n")
-	b.WriteString(help("↑↓/jk", "move", "enter", "open", "d t m w b s ?", "shortcuts", "q", "quit"))
+	b.WriteString(help("↑↓/jk", "move", "enter", "open", "d t m w b s ? x", "shortcuts", "q", "quit"))
 	return b.String()
 }

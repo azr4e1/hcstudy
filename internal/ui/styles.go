@@ -44,6 +44,9 @@ func bar(frac float64, width int, color lipgloss.TerminalColor) string {
 	if frac > 1 {
 		frac = 1
 	}
+	if width < 0 {
+		width = 0
+	}
 	full := int(frac*float64(width) + 0.5)
 	return lipgloss.NewStyle().Foreground(color).Render(strings.Repeat("█", full)) +
 		subtleStyle.Render(strings.Repeat("░", width-full))

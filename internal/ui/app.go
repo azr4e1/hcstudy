@@ -76,6 +76,15 @@ func (a *app) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch m := msg.(type) {
 	case tea.WindowSizeMsg:
 		a.c.w, a.c.h = m.Width, m.Height
+		// every screen in the stack lays itself out again, not only the top
+		// one, so nothing underneath is left with a stale size
+		var cmds []tea.Cmd
+		for i, s := range a.stack {
+			ns, cmd := s.Update(msg)
+			a.stack[i] = ns
+			cmds = append(cmds, cmd)
+		}
+		return a, tea.Batch(cmds...)
 	case tea.KeyMsg:
 		if m.String() == "ctrl+c" {
 			a.c.save()

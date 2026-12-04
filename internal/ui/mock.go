@@ -17,7 +17,12 @@ import (
 const (
 	mockQuestions = 50
 	mockPass      = 43
-	mockMinutes   = 57
+	// mockReady is the score to hit three times running before booking: the
+	// pass mark plus a safety margin for nerves on the day.
+	mockReady = 46
+	// mockRecentDays is how long a mock result counts towards readiness.
+	mockRecentDays = 30
+	mockMinutes    = 57
 )
 
 // ---------------------------------------------------------------- intro
@@ -79,7 +84,10 @@ type mock struct {
 }
 
 // pickMock draws questions spread evenly across topics, like the real test.
-func pickMock(b *content.Bank, n int) []*content.Question {
+// Within a topic it prefers the questions that have appeared in the fewest
+// mocks so far (seen: question id -> count), so repeat mocks measure knowledge
+// rather than memory of the previous mock; ties are broken at random.
+func pickMock(b *content.Bank, seen map[string]int, n int) []*content.Question {
 	byTopic := map[string][]*content.Question{}
 	for _, q := range b.Curated() {
 		byTopic[q.Topic] = append(byTopic[q.Topic], q)
@@ -89,6 +97,7 @@ func pickMock(b *content.Bank, n int) []*content.Question {
 	for _, t := range topics {
 		qs := byTopic[t]
 		rand.Shuffle(len(qs), func(i, j int) { qs[i], qs[j] = qs[j], qs[i] })
+		sort.SliceStable(qs, func(i, j int) bool { return seen[qs[i].ID] < seen[qs[j].ID] })
 	}
 	var out []*content.Question
 	for len(out) < n {
@@ -112,11 +121,11 @@ func pickMock(b *content.Bank, n int) []*content.Question {
 }
 
 func newMock(c *ctx) *mock {
-	qs := pickMock(c.bank, mockQuestions)
+	qs := pickMock(c.bank, c.prog.MockSeen, mockQuestions)
 	m := &mock{c: c, qs: qs, start: c.now()}
 	m.end = m.start.Add(mockMinutes * time.Minute)
-	for range qs {
-		m.orders = append(m.orders, rand.Perm(4))
+	for _, q := range qs {
+		m.orders = append(m.orders, rand.Perm(len(q.Options)))
 		m.answers = append(m.answers, -1)
 		m.flags = append(m.flags, false)
 	}
@@ -307,7 +316,11 @@ type mockResult struct {
 func newMockResult(c *ctx, m *mock) *mockResult {
 	r := &mockResult{c: c, m: m, topics: map[string][2]int{}}
 	now := c.now()
+	if c.prog.MockSeen == nil {
+		c.prog.MockSeen = map[string]int{}
+	}
 	for i, q := range m.qs {
+		c.prog.MockSeen[q.ID]++
 		t := r.topics[q.Topic]
 		t[1]++
 		ok := m.answers[i] >= 0 && m.orders[i][m.answers[i]] == q.Answer
@@ -328,6 +341,12 @@ func newMockResult(c *ctx, m *mock) *mockResult {
 func (r *mockResult) Init() tea.Cmd { return nil }
 
 func (r *mockResult) Update(msg tea.Msg) (screen, tea.Cmd) {
+	if _, ok := msg.(tea.WindowSizeMsg); ok {
+		if r.review {
+			r.buildReview()
+		}
+		return r, nil
+	}
 	if k, ok := msg.(tea.KeyMsg); ok {
 		switch k.String() {
 		case "q", "esc":
@@ -339,6 +358,7 @@ func (r *mockResult) Update(msg tea.Msg) (screen, tea.Cmd) {
 		case "w":
 			if !r.review {
 				r.review = true
+				r.vp = viewport.Model{} // start from the top
 				r.buildReview()
 				return r, nil
 			}
@@ -379,8 +399,10 @@ func (r *mockResult) buildReview() {
 	if n == 0 {
 		b.WriteString("Nothing to review: full marks!")
 	}
+	off := r.vp.YOffset // keep the scroll position when rebuilding on resize
 	r.vp = viewport.New(w, max(5, r.c.h-7))
 	r.vp.SetContent(b.String())
+	r.vp.SetYOffset(off)
 }
 
 func (r *mockResult) View() string {

@@ -1,2 +1,5 @@
 /hcstudy
 *.tmp
+__pycache__/
+# The source PDF is 20 MB; rules.json is the committed artefact (see README).
+/assets/*.pdf
