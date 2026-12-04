@@ -348,7 +348,24 @@ def build_table(lines):
     return out
 
 
+# The PDF lost the bullets of a few lists and prints them inline:
+# "…you can - stop on the left… - negotiate the turn…". A dash straight after
+# a bare modal ("you can", "you should") can only be such a list.
+INLINE_LIST = re.compile(r"^(.*\byou (?:can|should|must|MUST|MUST NOT)) - (.+)$")
+
+
+def split_inline_list(p):
+    m = INLINE_LIST.match(p)
+    if not m:
+        return [p]
+    items = [i.strip() for i in m.group(2).split(" - ")]
+    if len(items) < 2 or not all(i[:1].islower() for i in items):
+        return [p]
+    return [m.group(1)] + ["• " + i for i in items]
+
+
 def finish(paras, rule_id=None):
+    paras = [q for p in paras for q in split_inline_list(p)]
     out = []
     for p in paras:
         p = re.sub(r"\s+", " ", p).strip()

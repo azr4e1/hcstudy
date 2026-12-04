@@ -75,6 +75,13 @@ func TestRuleStructure(t *testing.T) {
 	if !strings.Contains(get("98"), "\nDuring towing. As a driver\n") {
 		t.Error("Rule 98: 'During towing' is not its own paragraph")
 	}
+	// lists the PDF printed inline with " - " are rebuilt as bullets
+	if !strings.Contains(get("44"), "difficult or dangerous, you can\n• stop on the left-hand side of the road and wait for a safe gap in the traffic\n• negotiate the turn as a pedestrian") {
+		t.Error("Rule 44: the options for turning right are not a bullet list")
+	}
+	if !strings.Contains(get("55"), "If you use them you should\n• keep to the left") {
+		t.Error("Rule 55: the roundabout advice is not a bullet list")
+	}
 	// tables are one line per row with the column headers repeated
 	for _, want := range []string{
 		"• Cars & motorcycles (including car derived vans up to 2 tonnes maximum laden weight) – Built-up areas: 30 mph (48 km/h); Single carriageways: 60 mph (96 km/h); Dual carriageways: 70 mph (112 km/h); Motorways: 70 mph (112 km/h)",
